@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>F-16 Fighter</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; display: flex; justify-content: center; align-items: center; height: 100vh; overflow: hidden; font-family: 'Courier New', monospace; }
+  #gameCanvas { border: 1px solid #1a3a5c; display: block; }
+  #ui { position: absolute; top: 20px; left: 50%; transform: translateX(-50%); color: #0ff; text-align: center; pointer-events: none; }
+  #overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; background: rgba(0,0,10,0.85); color: #0ff; }
+  #overlay h1 { font-size: 48px; text-shadow: 0 0 20px #0ff; margin-bottom: 10px; letter-spacing: 4px; }
+  #overlay p { font-size: 14px; color: #adf; margin: 4px 0; }
+  #overlay .start-btn { margin-top: 30px; padding: 12px 40px; background: transparent; border: 2px solid #0ff; color: #0ff; font-size: 20px; cursor: pointer; letter-spacing: 2px; font-family: 'Courier New', monospace; transition: all 0.2s; }
+  #overlay .start-btn:hover { background: #0ff2; box-shadow: 0 0 20px #0ff; }
+  .hud { position: absolute; width: 800px; display: flex; justify-content: space-between; top: 12px; left: 50%; transform: translateX(-50%); pointer-events: none; }
+  .hud-box { background: rgba(0,20,40,0.7); border: 1px solid #0ff4; padding: 6px 14px; color: #0ff; font-size: 13px; }
+  .bar-bg { width: 120px; height: 10px; background: #0002; border: 1px solid #0ff4; margin-top: 4px; }
+  .bar-fill { height: 100%; transition: width 0.1s; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas" width="800" height="550"></canvas>
+<div class="hud" id="hud" style="display:none">
+  <div class="hud-box">
+    HEALTH<br>
+    <div class="bar-bg"><div class="bar-fill" id="hpBar" style="width:100%;background:#0f8;"></div></div>
+  </div>
+  <div class="hud-box" style="text-align:center">
+    SCORE: <span id="scoreDisplay">0</span><br>
+    WAVE: <span id="waveDisplay">1</span>
+  </div>
+  <div class="hud-box" style="text-align:right">
+    MISSILES: <span id="missileDisplay">5</span><br>
+    <div class="bar-bg" style="margin-left:auto"><div class="bar-fill" id="heatBar" style="width:0%;background:#f80;"></div></div>
+  </div>
+</div>
+<div id="overlay">
+  <h1>F-16 FIGHTER</h1>
+  <p>WASD / Arrow Keys — Move</p>
+  <p>SPACE — Fire Cannon &nbsp; | &nbsp; M — Fire Missile</p>
+  <p>Survive enemy waves and protect the skies</p>
+  <button class="start-btn" id="startBtn">LAUNCH</button>
+  <p id="finalScore" style="margin-top:16px;font-size:18px;color:#ff0;display:none"></p>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+// ── state ──────────────────────────────────────────────
+let state = 'menu'; // menu | playing | dead
+let score = 0, wave = 1, waveTimer = 0, waveSpawnLeft = 0;
+let frameCount = 0;
+
+// ── input ──────────────────────────────────────────────
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (state === 'playing' && e.code === 'KeyM') fireMissile();
+  if (state === 'playing' && e.code === 'Space') e.preventDefault();
+});
+document.addEventListener('keyup', e => keys[e.code] = false);
+
+// ── particles ─────────────────────────────────────────
+let particles = [];
+function spawnParticles(x, y, color, n = 12, speed = 3) {
+  for (let i = 0; i < n; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const s = speed * (0.4 + Math.random());
+    particles.push({ x, y, vx: Math.cos(a)*s, vy: Math.sin(a)*s, life: 1, color, r: 2+Math.random()*3 });
+  }
+}
+
+// ── stars / background ────────────────────────────────
+const stars = Array.from({length:180}, () => ({
+  x: Math.random()*W, y: Math.random()*H,
+  s: Math.random()*1.5+0.3, spd: Math.random()*0.6+0.1
+}));
+const clouds = Array.from({length:6}, (_, i) => ({
+  x: Math.random()*W, y: 60 + Math.random()*(H-120),
+  w: 100+Math.random()*180, h: 30+Math.random()*50,
+  spd: 0.3+Math.random()*0.5, alpha: 0.06+Math.random()*0.06
+}));
+
+// ── player ─────────────────────────────────────────────
+const player = {
+  x: 120, y: H/2, w: 52, h: 20,
+  vx: 0, vy: 0, hp: 100, maxHp: 100,
+  missiles: 5, gunHeat: 0, invincible: 0,
+  afterburner: 0
+};
+
+// ── bullets / missiles / enemies ─────────────────────
+let bullets = [], missiles = [], enemies = [], enemyBullets = [], explosions = [];
+
+function fireBullet() {
+  if (player.gunHeat >= 1) return;
+  bullets.push({ x: player.x+28, y: player.y, vx: 14, vy: 0, life: 1 });
+  bullets.push({ x: player.x+22, y: player.y-5, vx: 14, vy: -0.3, life: 1 });
+  bullets.push({ x: player.x+22, y: player.y+5, vx: 14, vy:  0.3, life: 1 });
+  player.gunHeat = Math.min(1, player.gunHeat + 0.12);
+  score += 0;
+}
+
+function fireMissile() {
+  if (player.missiles <= 0) return;
+  player.missiles--;
+  const target = enemies.reduce((best, e) => {
+    const d = Math.hypot(e.x - player.x, e.y - player.y);
+    return (!best || d < best.d) ? { e, d } : best;
+  }, null);
+  missiles.push({ x: player.x+28, y: player.y, vx: 7, vy: 0, target: target?.e || null, life: 1 });
+  document.getElementById('missileDisplay').textContent = player.missiles;
+}
+
+// ── wave logic ─────────────────────────────────────────
+function startWave(n) {
+  wave = n;
+  waveSpawnLeft = 4 + n * 2;
+  waveTimer = 60;
+  document.getElementById('waveDisplay').textContent = wave;
+}
+
+function spawnEnemy() {
+  const types = ['fighter','bomber','ace'];
+  const type = wave < 3 ? 'fighter' : types[Math.floor(Math.random()*Math.min(wave-1,3))];
+  const hp = type === 'bomber' ? 60 : type === 'ace' ? 40 : 20;
+  enemies.push({
+    x: W+40, y: 60 + Math.random()*(H-120),
+    vx: -(1.5 + wave*0.3 + Math.random()), vy: 0,
+    hp, maxHp: hp, type,
+    shootTimer: 80 + Math.random()*60,
+    wobble: Math.random()*Math.PI*2
+  });
+}
+
+// ── drawing helpers ─────────────────────────────────────
+function drawF16(x, y, flip = false, tint = null) {
+  ctx.save();
+  ctx.translate(x, y);
+  if (flip) ctx.scale(-1, 1);
+  if (tint) { ctx.globalAlpha = 0.7; }
+
+  // afterburner glow
+  if (!flip && player.afterburner > 0) {
+    const g = ctx.createRadialGradient(-28, 0, 2, -28, 0, 20);
+    g.addColorStop(0, 'rgba(255,160,30,0.9)');
+    g.addColorStop(1, 'rgba(255,60,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(-28, 0, 20, 0, Math.PI*2); ctx.fill();
+  }
+
+  // fuselage
+  ctx.fillStyle = tint || '#c8d8e8';
+  ctx.beginPath();
+  ctx.moveTo(30, 0);
+  ctx.lineTo(8, -5);
+  ctx.lineTo(-28, -4);
+  ctx.lineTo(-28, 4);
+  ctx.lineTo(8, 5);
+  ctx.closePath();
+  ctx.fill();
+
+  // cockpit
+  ctx.fillStyle = '#60d8ff';
+  ctx.beginPath();
+  ctx.moveTo(20, 0);
+  ctx.lineTo(10, -5);
+  ctx.lineTo(4, -5);
+  ctx.lineTo(4, -1);
+  ctx.lineTo(14, 0);
+  ctx.closePath();
+  ctx.fill();
+
+  // main wings
+  ctx.fillStyle = tint || '#aabccc';
+  ctx.beginPath();
+  ctx.moveTo(0, -4);
+  ctx.lineTo(-16, -22);
+  ctx.lineTo(-22, -22);
+  ctx.lineTo(-24, -4);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(0, 4);
+  ctx.lineTo(-16, 22);
+  ctx.lineTo(-22, 22);
+  ctx.lineTo(-24, 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // tail fins
+  ctx.fillStyle = tint || '#9aaabb';
+  ctx.beginPath();
+  ctx.moveTo(-18, -4);
+  ctx.lineTo(-26, -14);
+  ctx.lineTo(-28, -14);
+  ctx.lineTo(-28, -4);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(-18, 4);
+  ctx.lineTo(-26, 14);
+  ctx.lineTo(-28, 14);
+  ctx.lineTo(-28, 4);
+  ctx.closePath();
+  ctx.fill();
+
+  // engine nozzle
+  ctx.fillStyle = '#667788';
+  ctx.fillRect(-30, -3, 5, 6);
+
+  // outline
+  ctx.strokeStyle = '#667';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  ctx.moveTo(30, 0);
+  ctx.lineTo(8, -5);
+  ctx.lineTo(-28, -4);
+  ctx.lineTo(-28, 4);
+  ctx.lineTo(8, 5);
+  ctx.closePath();
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawEnemy(e) {
+  ctx.save();
+  ctx.translate(e.x, e.y);
+
+  if (e.type === 'bomber') {
+    // Heavy bomber
+    ctx.fillStyle = '#7a4040';
+    ctx.beginPath();
+    ctx.moveTo(-30, 0); ctx.lineTo(10, -7);
+    ctx.lineTo(30, 0); ctx.lineTo(10, 7); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#5a3030';
+    ctx.beginPath();
+    ctx.moveTo(-5, -7); ctx.lineTo(-20, -20);
+    ctx.lineTo(-28, -20); ctx.lineTo(-25, -7); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-5, 7); ctx.lineTo(-20, 20);
+    ctx.lineTo(-28, 20); ctx.lineTo(-25, 7); ctx.closePath(); ctx.fill();
+  } else if (e.type === 'ace') {
+    // Ace — Su-27 silhouette
+    ctx.fillStyle = '#c04000';
+    ctx.beginPath();
+    ctx.moveTo(28, 0); ctx.lineTo(5, -6);
+    ctx.lineTo(-26, -5); ctx.lineTo(-26, 5); ctx.lineTo(5, 6); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#a03000';
+    ctx.beginPath();
+    ctx.moveTo(0, -5); ctx.lineTo(-18, -20); ctx.lineTo(-26, -20); ctx.lineTo(-24, -5); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(0, 5); ctx.lineTo(-18, 20); ctx.lineTo(-26, 20); ctx.lineTo(-24, 5); ctx.closePath(); ctx.fill();
+    // twin tails
+    ctx.beginPath();
+    ctx.moveTo(-18, -5); ctx.lineTo(-26, -16); ctx.lineTo(-26, -5); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-18, 5); ctx.lineTo(-26, 16); ctx.lineTo(-26, 5); ctx.closePath(); ctx.fill();
+  } else {
+    // Fighter (MiG)
+    ctx.fillStyle = '#558840';
+    ctx.beginPath();
+    ctx.moveTo(26, 0); ctx.lineTo(6, -5);
+    ctx.lineTo(-26, -4); ctx.lineTo(-26, 4); ctx.lineTo(6, 5); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#446633';
+    ctx.beginPath();
+    ctx.moveTo(2, -4); ctx.lineTo(-14, -18); ctx.lineTo(-20, -18); ctx.lineTo(-20, -4); ctx.closePath(); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(2, 4); ctx.lineTo(-14, 18); ctx.lineTo(-20, 18); ctx.lineTo(-20, 4); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#334';
+    ctx.beginPath(); ctx.moveTo(-16,-4); ctx.lineTo(-22,-12); ctx.lineTo(-26,-12); ctx.lineTo(-26,-4); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-16, 4); ctx.lineTo(-22, 12); ctx.lineTo(-26, 12); ctx.lineTo(-26, 4); ctx.closePath(); ctx.fill();
+  }
+
+  // health bar
+  const bw = 40, bh = 4;
+  ctx.fillStyle = '#200';
+  ctx.fillRect(-bw/2, -30, bw, bh);
+  ctx.fillStyle = e.hp/e.maxHp > 0.5 ? '#0f0' : e.hp/e.maxHp > 0.25 ? '#ff0' : '#f00';
+  ctx.fillRect(-bw/2, -30, bw*(e.hp/e.maxHp), bh);
+
+  ctx.restore();
+}
+
+function drawExplosion(ex) {
+  const p = 1 - ex.life;
+  const r = ex.maxR * (1 - ex.life);
+  const g = ctx.createRadialGradient(ex.x, ex.y, 0, ex.x, ex.y, r);
+  g.addColorStop(0, `rgba(255,240,100,${ex.life})`);
+  g.addColorStop(0.4, `rgba(255,120,0,${ex.life*0.8})`);
+  g.addColorStop(1, `rgba(255,40,0,0)`);
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(ex.x, ex.y, r, 0, Math.PI*2); ctx.fill();
+}
+
+// ── update ──────────────────────────────────────────────
+function update() {
+  frameCount++;
+
+  // player movement
+  const spd = 4;
+  const up = keys['ArrowUp'] || keys['KeyW'];
+  const dn = keys['ArrowDown'] || keys['KeyS'];
+  const lf = keys['ArrowLeft'] || keys['KeyA'];
+  const rt = keys['ArrowRight'] || keys['KeyD'];
+  const boost = keys['ShiftLeft'] || keys['ShiftRight'];
+
+  const actualSpd = boost ? spd * 1.6 : spd;
+  player.afterburner = boost ? 1 : 0;
+
+  if (up) player.vy -= 0.4;
+  if (dn) player.vy += 0.4;
+  if (lf) player.vx -= 0.4;
+  if (rt) player.vx += 0.4;
+
+  player.vx *= 0.88; player.vy *= 0.88;
+  const mag = Math.hypot(player.vx, player.vy);
+  if (mag > actualSpd) { player.vx = player.vx/mag*actualSpd; player.vy = player.vy/mag*actualSpd; }
+
+  player.x = Math.max(20, Math.min(W-20, player.x + player.vx));
+  player.y = Math.max(20, Math.min(H-20, player.y + player.vy));
+
+  // shooting
+  if ((keys['Space']) && frameCount % 4 === 0) fireBullet();
+  player.gunHeat = Math.max(0, player.gunHeat - 0.025);
+
+  if (player.invincible > 0) player.invincible--;
+
+  // bullets
+  bullets = bullets.filter(b => b.x < W+10);
+  bullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
+
+  // missiles
+  missiles.forEach(m => {
+    if (m.target && enemies.includes(m.target)) {
+      const dx = m.target.x - m.x, dy = m.target.y - m.y;
+      const a = Math.atan2(dy, dx);
+      m.vx += Math.cos(a) * 0.6;
+      m.vy += Math.sin(a) * 0.6;
+      const sp = Math.hypot(m.vx, m.vy);
+      if (sp > 12) { m.vx = m.vx/sp*12; m.vy = m.vy/sp*12; }
+    } else {
+      m.vx = Math.min(m.vx + 0.2, 12);
+    }
+    m.x += m.vx; m.y += m.vy;
+    if (m.x > W+50 || m.y < -50 || m.y > H+50) m.life = 0;
+  });
+
+  // missile vs enemy collision
+  missiles = missiles.filter(m => {
+    if (m.life === 0) return false;
+    for (let e of enemies) {
+      if (Math.hypot(m.x-e.x, m.y-e.y) < 28) {
+        e.hp -= 50;
+        spawnParticles(m.x, m.y, '#f80', 20, 5);
+        explosions.push({ x: m.x, y: m.y, life: 1, maxR: 60 });
+        return false;
+      }
+    }
+    return true;
+  });
+
+  // bullets vs enemies
+  for (let b of bullets) {
+    for (let e of enemies) {
+      const hw = e.type === 'bomber' ? 32 : 28;
+      if (Math.abs(b.x-e.x) < hw && Math.abs(b.y-e.y) < 18) {
+        e.hp -= 5;
+        b.x = W+99;
+        spawnParticles(b.x, b.y, '#ff0', 4, 2);
+        score += 1;
+        break;
+      }
+    }
+  }
+
+  // enemy logic
+  enemies.forEach(e => {
+    e.wobble += 0.04;
+    e.vy = Math.sin(e.wobble) * (e.type === 'ace' ? 2.5 : 1.5);
+    e.x += e.vx;
+    e.y = Math.max(30, Math.min(H-30, e.y + e.vy));
+
+    if (e.type === 'ace' && e.x < W*0.7) e.vx = -Math.abs(e.vx); // dogfight patrol
+
+    e.shootTimer--;
+    if (e.shootTimer <= 0) {
+      const dx = player.x - e.x, dy = player.y - e.y;
+      const d = Math.hypot(dx, dy);
+      const spd = e.type === 'ace' ? 7 : 5;
+      enemyBullets.push({ x: e.x-20, y: e.y, vx: dx/d*spd - 2, vy: dy/d*spd, life: 1 });
+      e.shootTimer = (e.type === 'ace' ? 40 : e.type === 'bomber' ? 100 : 70) + Math.random()*40;
+    }
+  });
+
+  // enemy off screen
+  enemies = enemies.filter(e => e.x > -60);
+
+  // enemy death
+  enemies = enemies.filter(e => {
+    if (e.hp <= 0) {
+      const pts = e.type === 'bomber' ? 300 : e.type === 'ace' ? 500 : 100;
+      score += pts;
+      document.getElementById('scoreDisplay').textContent = score;
+      spawnParticles(e.x, e.y, '#f80', 30, 5);
+      explosions.push({ x: e.x, y: e.y, life: 1, maxR: e.type==='bomber'?80:50 });
+      return false;
+    }
+    return true;
+  });
+
+  // enemy bullets
+  enemyBullets.forEach(b => { b.x += b.vx; b.y += b.vy; });
+  enemyBullets = enemyBullets.filter(b => b.x > -10 && b.x < W+10 && b.y > -10 && b.y < H+10);
+
+  // enemy bullet vs player
+  if (player.invincible === 0) {
+    for (let b of enemyBullets) {
+      if (Math.abs(b.x-player.x) < 20 && Math.abs(b.y-player.y) < 12) {
+        player.hp -= 8;
+        b.x = -999;
+        player.invincible = 40;
+        spawnParticles(player.x, player.y, '#f00', 8, 3);
+        updateHpBar();
+      }
+    }
+    // enemy ram
+    for (let e of enemies) {
+      if (Math.hypot(e.x-player.x, e.y-player.y) < 32) {
+        player.hp -= 20;
+        e.hp -= 999;
+        player.invincible = 60;
+        updateHpBar();
+      }
+    }
+  }
+
+  // enemy bullets cleanup
+  enemyBullets = enemyBullets.filter(b => b.x > -10);
+
+  // particles
+  particles.forEach(p => {
+    p.x += p.vx; p.y += p.vy;
+    p.vx *= 0.94; p.vy *= 0.94;
+    p.life -= 0.035;
+  });
+  particles = particles.filter(p => p.life > 0);
+
+  // explosions
+  explosions.forEach(ex => ex.life -= 0.04);
+  explosions = explosions.filter(ex => ex.life > 0);
+
+  // scroll stars/clouds
+  stars.forEach(s => { s.x -= s.spd; if (s.x < 0) { s.x = W; s.y = Math.random()*H; } });
+  clouds.forEach(c => { c.x -= c.spd; if (c.x + c.w < 0) { c.x = W + c.w; c.y = 60+Math.random()*(H-120); } });
+
+  // wave spawning
+  if (waveSpawnLeft > 0) {
+    waveTimer--;
+    if (waveTimer <= 0) {
+      spawnEnemy();
+      waveSpawnLeft--;
+      waveTimer = Math.max(20, 90 - wave*5);
+    }
+  } else if (enemies.length === 0) {
+    startWave(wave + 1);
+    player.missiles = Math.min(player.missiles + 2, 10);
+    document.getElementById('missileDisplay').textContent = player.missiles;
+  }
+
+  // heat bar
+  document.getElementById('heatBar').style.width = (player.gunHeat * 100) + '%';
+
+  // death
+  if (player.hp <= 0) {
+    state = 'dead';
+    document.getElementById('finalScore').textContent = 'FINAL SCORE: ' + score;
+    document.getElementById('finalScore').style.display = 'block';
+    document.getElementById('startBtn').textContent = 'FLY AGAIN';
+    document.getElementById('overlay').style.display = 'flex';
+    document.getElementById('hud').style.display = 'none';
+    explosions.push({ x: player.x, y: player.y, life: 1, maxR: 80 });
+    spawnParticles(player.x, player.y, '#f60', 40, 6);
+  }
+}
+
+function updateHpBar() {
+  const pct = Math.max(0, player.hp / player.maxHp * 100);
+  const bar = document.getElementById('hpBar');
+  bar.style.width = pct + '%';
+  bar.style.background = pct > 50 ? '#0f8' : pct > 25 ? '#ff0' : '#f00';
+}
+
+// ── draw ───────────────────────────────────────────────
+function draw() {
+  // sky gradient
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#000814');
+  sky.addColorStop(0.5, '#001a2e');
+  sky.addColorStop(1, '#002a44');
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, W, H);
+
+  // stars
+  stars.forEach(s => {
+    ctx.fillStyle = `rgba(200,220,255,${0.4+s.s*0.3})`;
+    ctx.fillRect(s.x, s.y, s.s, s.s);
+  });
+
+  // clouds
+  clouds.forEach(c => {
+    ctx.save();
+    ctx.globalAlpha = c.alpha;
+    ctx.fillStyle = '#8ac0e0';
+    ctx.beginPath();
+    ctx.ellipse(c.x + c.w/2, c.y, c.w/2, c.h/2, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  });
+
+  // horizon line
+  ctx.strokeStyle = 'rgba(0,200,255,0.08)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(0, H/2); ctx.lineTo(W, H/2); ctx.stroke();
+
+  // explosions (behind entities)
+  explosions.forEach(drawExplosion);
+
+  // enemy bullets
+  enemyBullets.forEach(b => {
+    ctx.fillStyle = '#f44';
+    ctx.beginPath(); ctx.arc(b.x, b.y, 3, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,100,0,0.3)';
+    ctx.beginPath(); ctx.arc(b.x, b.y, 6, 0, Math.PI*2); ctx.fill();
+  });
+
+  // player bullets
+  bullets.forEach(b => {
+    ctx.fillStyle = '#ff0';
+    ctx.fillRect(b.x-6, b.y-1.5, 12, 3);
+    ctx.fillStyle = 'rgba(255,255,0,0.2)';
+    ctx.fillRect(b.x-10, b.y-3, 18, 6);
+  });
+
+  // missiles
+  missiles.forEach(m => {
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    ctx.rotate(Math.atan2(m.vy, m.vx));
+    ctx.fillStyle = '#ccc';
+    ctx.fillRect(-8, -2, 16, 4);
+    ctx.fillStyle = 'rgba(255,160,0,0.7)';
+    ctx.beginPath(); ctx.arc(-8, 0, 6, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+
+  // enemies
+  enemies.forEach(drawEnemy);
+
+  // player (flash when invincible)
+  if (player.invincible === 0 || frameCount % 4 < 2) {
+    drawF16(player.x, player.y);
+  }
+
+  // particles
+  particles.forEach(p => {
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r * p.life, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+  });
+
+  // radar blip at screen top
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  enemies.forEach(e => {
+    const rx = (e.x / W) * 120 + W/2 - 60;
+    ctx.fillStyle = '#f00';
+    ctx.fillRect(rx, 5, 2, 2);
+  });
+  ctx.restore();
+}
+
+// ── loop ───────────────────────────────────────────────
+function gameLoop() {
+  if (state === 'playing') { update(); draw(); }
+  requestAnimationFrame(gameLoop);
+}
+
+// ── init ───────────────────────────────────────────────
+function resetGame() {
+  state = 'playing';
+  score = 0; wave = 0; frameCount = 0;
+  player.x = 120; player.y = H/2; player.hp = 100; player.missiles = 5;
+  player.vx = 0; player.vy = 0; player.gunHeat = 0; player.invincible = 0;
+  bullets = []; missiles = []; enemies = []; enemyBullets = []; particles = []; explosions = [];
+  document.getElementById('scoreDisplay').textContent = '0';
+  document.getElementById('hpBar').style.width = '100%';
+  document.getElementById('heatBar').style.width = '0%';
+  document.getElementById('missileDisplay').textContent = '5';
+  document.getElementById('hud').style.display = 'flex';
+  document.getElementById('overlay').style.display = 'none';
+  startWave(1);
+}
+
+document.getElementById('startBtn').addEventListener('click', resetGame);
+gameLoop();
+</script>
+</body>
+</html>
